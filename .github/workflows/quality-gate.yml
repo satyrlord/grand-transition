@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Only newer runs for the same pull request cancel older validation.
+# Main pushes retain their own run, and release deployment uses a separate group.
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -18,19 +24,32 @@ jobs:
         with:
           # The game version counts all commits, so the build needs the full history.
           fetch-depth: 0
+          lfs: false
       - name: List the Git LFS objects
         run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-assets-id
       - name: Restore the Git LFS cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: lfs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: lfs-
       - name: Download the Git LFS objects
         run: git lfs pull
-      - name: Set up Node.js 24
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Validate the Git LFS objects
+        run: git lfs fsck --objects HEAD
+      # Save before dependency installation and tests, so later failures do not
+      # discard newly downloaded objects. Failed downloads or validation cannot save.
+      - name: Save the Git LFS cache
+        if: steps.lfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: 24
+          path: .git/lfs
+          key: ${{ steps.lfs-cache.outputs.cache-primary-key }}
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
           cache: npm
       - name: Use npm 12
         run: npm install --global npm@12.0.2
@@ -50,7 +69,7 @@ jobs:
         run: npm run quality:quick
       - name: Keep release measurement evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence
           path: |
